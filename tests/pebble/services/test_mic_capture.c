@@ -368,3 +368,47 @@ void test_mic_capture__driver_failure_leaves_no_active_capture(void) {
   cl_assert_equal_i(MicClientNone, mic_manager_get_owner());
   cl_assert(!s_running);
 }
+
+void test_mic_capture__retry_after_both_frame_notifications_fail(void) {
+  const uint32_t session = prv_start();
+  fake_event_set_try_put_fails(true);
+  prv_deliver(1);
+  prv_deliver(2);
+  prv_deliver(3);
+  cl_assert_equal_i(0, fake_event_get_count());
+  fake_event_set_try_put_fails(false);
+  prv_deliver(4);
+  cl_assert_equal_i(1, fake_event_get_count());
+  cl_assert_equal_i(session, fake_event_get_last().mic_capture.session);
+  int16_t samples[320];
+  cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, session, samples));
+  cl_assert_equal_i(1, samples[0]);
+  cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, session, samples));
+  cl_assert_equal_i(2, samples[0]);
+  cl_assert_equal_i(0, mic_capture_service_read(PebbleTask_App, session, samples));
+}
+
+void test_mic_capture__lost_notification_is_repeated_only_after_25_drops(void) {
+  const uint32_t session = prv_start();
+  prv_deliver(1);
+  prv_deliver(2);
+  for (int i = 0; i < 24; i++)
+    prv_deliver(3);
+  cl_assert_equal_i(1, fake_event_get_count());
+  prv_deliver(4);
+  cl_assert_equal_i(2, fake_event_get_count());
+  for (int i = 0; i < 24; i++)
+    prv_deliver(5);
+  cl_assert_equal_i(2, fake_event_get_count());
+  int16_t samples[320];
+  cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, session, samples));
+  prv_deliver(6);
+  prv_deliver(7);
+  cl_assert_equal_i(3, fake_event_get_count());
+  mic_capture_service_stop(PebbleTask_App, session);
+  prv_start();
+  prv_deliver(8);
+  prv_deliver(9);
+  prv_deliver(10);
+  cl_assert_equal_i(4, fake_event_get_count());
+}

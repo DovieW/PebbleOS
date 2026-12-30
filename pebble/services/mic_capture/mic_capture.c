@@ -20,12 +20,16 @@ typedef struct {
   int16_t frames[2][MIC_CAPTURE_FRAME_SAMPLES];
 } MicCaptureBuffers;
 
+// Repeat a lost notification after 500 ms of dropped 20 ms frames.
+#define RENOTIFY_FRAMES 25
+
 static PBL_MUTEX_DEFINE(s_lock);
 static struct {
   bool active;
   //! mic_capture_service_start() is acquiring the mic unlocked; it frees the buffers on a stop.
   bool starting;
   bool event_pending;
+  uint8_t dropped_frames;
   uint32_t session;
   Uuid app_uuid;
   MicCaptureBuffers *buffers;
@@ -89,12 +93,20 @@ static void prv_data(int16_t *samples, size_t count, void *unused) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   bool post = false;
   const uint32_t session = s_state.session;
-  if (s_state.active && count == MIC_CAPTURE_FRAME_SAMPLES && s_state.count < 2) {
-    const unsigned index = (s_state.head + s_state.count) % 2;
-    memcpy(s_state.buffers->frames[index], samples, sizeof(s_state.buffers->frames[index]));
-    s_state.count++;
+  if (s_state.active && count == MIC_CAPTURE_FRAME_SAMPLES) {
+    if (s_state.count < 2) {
+      const unsigned index = (s_state.head + s_state.count) % 2;
+      memcpy(s_state.buffers->frames[index], samples, sizeof(s_state.buffers->frames[index]));
+      s_state.count++;
+    } else if (++s_state.dropped_frames >= RENOTIFY_FRAMES) {
+      s_state.event_pending = false;
+    }
+    // A failed post needs another attempt even when both frame buffers are full.
     post = !s_state.event_pending;
-    s_state.event_pending = true;
+    if (post) {
+      s_state.event_pending = true;
+      s_state.dropped_frames = 0;
+    }
   }
   pbl_mutex_unlock(&s_lock);
   if (!post)
@@ -166,6 +178,7 @@ int32_t mic_capture_service_start(PebbleTask task) {
   s_state.head = 0;
   s_state.count = 0;
   s_state.event_pending = false;
+  s_state.dropped_frames = 0;
   s_state.buffers = buffers;
   s_state.starting = true;
   s_state.active = true;
@@ -206,6 +219,7 @@ size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samp
     memcpy(samples, s_state.buffers->frames[s_state.head], sizeof(s_state.buffers->frames[0]));
     s_state.head = (s_state.head + 1) % 2;
     s_state.count--;
+    s_state.dropped_frames = 0;
     count = MIC_CAPTURE_FRAME_SAMPLES;
     s_state.event_pending = s_state.count != 0;
   }
