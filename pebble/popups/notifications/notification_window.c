@@ -3,6 +3,7 @@
 
 #include "notification_window.h"
 
+#include "capture_alerts.h"
 #include "notification_window_private.h"
 #include "notifications_presented_list.h"
 
@@ -1788,7 +1789,23 @@ static bool prv_notification_is_phone_silent(Uuid *id) {
   return is_phone_silent;
 }
 
-static void prv_handle_notification_added_common(Uuid *id, NotificationType type) {
+static void prv_handle_notification_added_common(Uuid *id, NotificationType type, bool replay);
+
+#ifdef CONFIG_SERVICE_MIC_CAPTURE
+static void prv_replay_notification(Uuid *id, NotificationType type) {
+  TimelineItem item = {};
+  if (type == NotificationMobile ? !notification_storage_get(id, &item)
+                                 : reminder_db_read_item(&item, id) != 0) {
+    return;
+  }
+  const bool live = !item.header.dismissed && !item.header.actioned;
+  timeline_item_free_allocated_buffer(&item);
+  if (live)
+    prv_handle_notification_added_common(id, type, true);
+}
+#endif
+
+static void prv_handle_notification_added_common(Uuid *id, NotificationType type, bool replay) {
   NotificationWindowData *data = &s_notification_window_data;
   prv_log_notification_vibe("received", id);
 
@@ -1796,7 +1813,8 @@ static void prv_handle_notification_added_common(Uuid *id, NotificationType type
     return;
   }
 
-  alerts_incoming_alert_analytics();
+  if (!replay)
+    alerts_incoming_alert_analytics();
 
   if (do_not_disturb_is_active() &&
       alerts_preferences_dnd_get_show_notifications() == DndNotificationModeHide) {
@@ -1809,6 +1827,10 @@ static void prv_handle_notification_added_common(Uuid *id, NotificationType type
     prv_log_notification_vibe("skipped: silenced on the phone", id);
     return;
   }
+
+#ifdef CONFIG_SERVICE_MIC_CAPTURE
+  if (!replay && capture_alerts_defer(id, type, prv_replay_notification)) return;
+#endif
 
   // will fail and return early if already init'ed.
   prv_init_notification_window(true /*is_modal*/, true /*allow_dismiss_all*/);
@@ -1898,9 +1920,12 @@ static void prv_handle_reminder_updated(Uuid *id) {
 void notification_window_handle_reminder(PebbleReminderEvent *e) {
   switch (e->type) {
     case ReminderTriggered:
-      prv_handle_notification_added_common(e->reminder_id, NotificationReminder);
+      prv_handle_notification_added_common(e->reminder_id, NotificationReminder, false);
       break;
     case ReminderRemoved:
+#ifdef CONFIG_SERVICE_MIC_CAPTURE
+      capture_alerts_remove(e->reminder_id, NotificationReminder);
+#endif
       prv_handle_notification_removed_common(e->reminder_id, NotificationReminder);
       break;
     case ReminderUpdated:
@@ -1910,6 +1935,10 @@ void notification_window_handle_reminder(PebbleReminderEvent *e) {
 }
 
 void notification_window_handle_notification(PebbleSysNotificationEvent *e) {
+#ifdef CONFIG_SERVICE_MIC_CAPTURE
+  if (e->type == NotificationRemoved || e->type == NotificationActedUpon)
+    capture_alerts_remove(e->notification_id, NotificationMobile);
+#endif
   if (!s_in_use && e->type != NotificationAdded) {
     return;
   }
@@ -1918,7 +1947,7 @@ void notification_window_handle_notification(PebbleSysNotificationEvent *e) {
       prv_handle_action_result(e->action_result);
       break;
     case NotificationAdded:
-      prv_handle_notification_added_common(e->notification_id, NotificationMobile);
+      prv_handle_notification_added_common(e->notification_id, NotificationMobile, false);
       break;
     case NotificationActedUpon:
       prv_handle_notification_acted_upon(e->notification_id);

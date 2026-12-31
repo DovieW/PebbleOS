@@ -15,8 +15,10 @@
 #include <kernel/events.h>
 #include <kernel/ui/modals/modal_manager.h>
 #include <pebble/services/blob_db/app_db.h>
+#include <pebble/services/evented_timer.h>
 #include <pebble/services/mic_capture.h>
 #include <pebble/services/mic_manager.h>
+#include <popups/notifications/capture_alerts.h>
 #include <process_management/app_install_manager_private.h>
 #include <process_management/app_manager.h>
 #include <process_management/pebble_process_md.h>
@@ -496,4 +498,84 @@ void test_mic_capture__revoking_a_backlogged_capture_discards_every_frame(void) 
   prv_deliver(-1);
   cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, restarted, samples));
   cl_assert_equal_i(-1, samples[0]);
+}
+
+static EventedTimerCallback s_tick;
+static unsigned s_delivered;
+static AppInstallId s_foreground;
+static bool s_no_timer;
+
+AppInstallId app_manager_get_current_app_id(void) {
+  return s_foreground;
+}
+
+EventedTimerID evented_timer_register(uint32_t ms, bool repeating, EventedTimerCallback cb,
+                                      void *data) {
+  cl_assert(!repeating && !data && !s_tick && ms == 1000);
+  if (s_no_timer)
+    return EVENTED_TIMER_INVALID_ID;
+  s_tick = cb;
+  return 1;
+}
+
+static void prv_advance(void) {
+  EventedTimerCallback cb = s_tick;
+  cl_assert(cb);
+  s_tick = nullptr;
+  cb(nullptr);
+}
+
+static void prv_alert(Uuid *id, NotificationType type) {
+  cl_assert(!mic_capture_service_recording());
+  cl_assert_equal_i(NotificationMobile, type);
+  cl_assert_equal_i(++s_delivered, id->byte0);
+}
+
+void test_mic_capture__defer_alerts_until_exit_and_pause_again_on_restart(void) {
+  s_delivered = 0;
+  s_foreground = 1;
+  cl_assert(!capture_alerts_defer(&s_app, NotificationMobile, prv_alert));
+  uint32_t session = prv_start();
+  cl_assert(capture_alerts_defer(&s_app, NotificationMobile, prv_alert));
+  cl_assert(capture_alerts_defer(&s_app, NotificationMobile, prv_alert));
+  cl_assert(capture_alerts_defer(&s_other, NotificationReminder, prv_alert));
+  cl_assert(capture_alerts_defer(&s_other, NotificationMobile, prv_alert));
+  capture_alerts_remove(&s_other, NotificationReminder);
+  for (int i = 0; i < 600; ++i)
+    prv_advance();
+  cl_assert_equal_i(0, s_delivered);
+  mic_capture_service_stop(PebbleTask_App, session);
+  prv_advance();
+  cl_assert_equal_i(0, s_delivered);
+  s_foreground++;
+  prv_advance();
+  cl_assert_equal_i(1, s_delivered);
+  prv_start();
+  prv_advance();
+  cl_assert_equal_i(1, s_delivered);
+  mic_capture_service_stop_for_task(PebbleTask_App);
+  for (int i = 0; i < 9; ++i)
+    prv_advance();
+  cl_assert_equal_i(2, s_delivered);
+  cl_assert(!s_tick);
+}
+
+void test_mic_capture__alert_pressure_keeps_latest_ids_without_interrupting_capture(void) {
+  s_no_timer = true;
+  prv_start();
+  cl_assert(capture_alerts_defer(&s_app, NotificationMobile, prv_alert));
+  cl_assert(!s_tick);
+  s_no_timer = false;
+  for (unsigned i = 1; i <= 40; ++i) {
+    Uuid id = {.byte0 = i};
+    cl_assert(capture_alerts_defer(&id, NotificationMobile, prv_alert));
+  }
+  cl_assert(s_running);
+  s_delivered = 8;
+  mic_capture_service_handle_permission_changed(&s_app, false);
+  s_foreground++;
+  for (int i = 0; i < 32; ++i)
+    prv_advance();
+  cl_assert_equal_i(40, s_delivered);
+  cl_assert(!s_tick);
 }

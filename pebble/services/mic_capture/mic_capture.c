@@ -258,6 +258,13 @@ size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samp
   return count;
 }
 
+bool mic_capture_service_recording(void) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const bool active = s_state.active;
+  pbl_mutex_unlock(&s_lock);
+  return active;
+}
+
 bool mic_capture_service_is_active(PebbleTask task, uint32_t session) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const bool active = prv_owned(task, session);

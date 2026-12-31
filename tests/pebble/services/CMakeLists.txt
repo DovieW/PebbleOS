@@ -497,6 +497,7 @@ pbl_clar_test(test_clock_time
 pbl_clar_test(test_mic_capture
   SOURCES
     pebble/services/mic_capture/mic_capture.c
+    pebble/popups/notifications/capture_alerts.c
     pebble/services/mic_manager/mic_manager.c
     pebble/services/blob_db/app_db.c
     tests/fakes/fake_events.c
