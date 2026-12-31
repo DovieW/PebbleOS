@@ -15,6 +15,7 @@ typedef struct {
   uint8_t matches;
   uint8_t recovery;
   uint8_t flat;
+  uint8_t quiet_delay;
 } MicPair;
 
 //! Select a mono input for one 20 ms period of interleaved 16 kHz PCM on SysWorkq.

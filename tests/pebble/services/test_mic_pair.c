@@ -7,15 +7,19 @@
 static int16_t s_stereo[2 * MIC_PAIR_FRAMES];
 static int16_t s_out[MIC_PAIR_FRAMES];
 
-// Correlated 250 Hz fundamentals. The open port also carries 1.5 kHz.
-static void prv_voice(unsigned open) {
+static int prv_sine(unsigned i) {
   static const int16_t s_sine[] = {
     0,  6,  12, 18, 24, 30, 36, 41, 45, 49, 53, 56, 59, 61, 63, 64,
     64, 64, 63, 61, 59, 56, 53, 49, 45, 41, 36, 30, 24, 18, 12, 6,
   };
+  return (i % 64 < 32 ? 1 : -1) * s_sine[i % 32];
+}
+
+// Correlated 250 Hz fundamentals. The open port also carries 1.5 kHz.
+static void prv_voice(unsigned open) {
   for (unsigned i = 0; i < MIC_PAIR_FRAMES; ++i) {
-    const int low = (i % 64 < 32 ? 1 : -1) * s_sine[i % 32];
-    const int mid = (6 * i % 64 < 32 ? 1 : -1) * s_sine[6 * i % 32];
+    const int low = prv_sine(i);
+    const int mid = prv_sine(6 * i);
     s_stereo[2 * i + open] = 2 * low + mid;
     s_stereo[2 * i + 1 - open] = low / 2;
   }
@@ -153,4 +157,51 @@ void test_mic_pair__lost_secondary_returns_to_primary(void) {
   prv_assert_lane(0, 80);
   mic_pair_select(&state, s_stereo, s_out);
   prv_assert_lane(0, 0);
+}
+
+// Quiet 500 Hz input. The other port also carries a 1 kHz harmonic.
+static void prv_quiet_voice(void) {
+  for (unsigned i = 0; i < MIC_PAIR_FRAMES; ++i) {
+    s_stereo[2 * i] = prv_sine(2 * i) / 8;
+    s_stereo[2 * i + 1] = prv_sine(2 * i) / 3 + prv_sine(4 * i) / 10;
+  }
+}
+
+void test_mic_pair__quiet_muffled_input_needs_three_matches(void) {
+  MicPair state = {};
+  prv_quiet_voice();
+  for (int i = 0; i < 2; ++i) {
+    mic_pair_select(&state, s_stereo, s_out);
+    prv_assert_lane(0, 0);
+  }
+  mic_pair_select(&state, s_stereo, s_out);
+  prv_assert_lane(1, 80);
+}
+
+void test_mic_pair__loud_spare_delays_quiet_recovery(void) {
+  MicPair state = {};
+  prv_quiet_voice();
+  for (unsigned i = 0; i < MIC_PAIR_FRAMES; ++i) {
+    s_stereo[2 * i + 1] = 8 * prv_sine(2 * i);
+  }
+  mic_pair_select(&state, s_stereo, s_out);
+  prv_quiet_voice();
+  for (int i = 0; i < 9; ++i) {
+    mic_pair_select(&state, s_stereo, s_out);
+    prv_assert_lane(0, 0);
+  }
+  mic_pair_select(&state, s_stereo, s_out);
+  prv_assert_lane(1, 80);
+}
+
+void test_mic_pair__quiet_gain_alone_keeps_primary(void) {
+  MicPair state = {};
+  prv_quiet_voice();
+  for (unsigned i = 0; i < MIC_PAIR_FRAMES; ++i) {
+    s_stereo[2 * i + 1] = 3 * s_stereo[2 * i];
+  }
+  for (int i = 0; i < 20; ++i) {
+    mic_pair_select(&state, s_stereo, s_out);
+    prv_assert_lane(0, 0);
+  }
 }

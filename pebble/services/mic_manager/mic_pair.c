@@ -46,7 +46,7 @@ static Levels prv_measure(const int16_t *lane) {
   return levels;
 }
 
-static bool prv_candidate(Levels current, Levels other) {
+static bool prv_candidate(Levels current, Levels other, bool allow_quiet) {
   if (other.clipped > 2 || other.mid < 4 * MIC_PAIR_FRAMES || other.level < 2 * MIC_PAIR_FRAMES) {
     return false;
   }
@@ -56,8 +56,16 @@ static bool prv_candidate(Levels current, Levels other) {
   if (other.high * 5 > other.mid * 2 || other.mid * 2 < other.level) {
     return false;
   }
-  // Require at least 20% more relative mid-band energy. A louder copy
-  // with the same spectrum does not indicate a blocked port.
+  // A partially covered port can leave too little contrast for the usual
+  // test. In quiet passages, allow a smaller change in spectral balance
+  // (10% instead of 20%) only within a narrow range of relative levels.
+  if (allow_quiet && !other.clipped && current.mid < 10 * MIC_PAIR_FRAMES &&
+      other.level > 2 * current.level && other.level < 4 * current.level &&
+      other.level > 2 * MIC_PAIR_FRAMES && other.mid > 4 * MIC_PAIR_FRAMES &&
+      other.mid > 3 * current.mid &&
+      10ULL * current.level * other.mid > 11ULL * other.level * current.mid) {
+    return true;
+  }
   const bool muffled = current.mid < 12 * MIC_PAIR_FRAMES && other.level > 2 * current.level &&
                        other.mid > 4 * current.mid && other.level < 4096 * MIC_PAIR_FRAMES &&
                        5ULL * current.level * other.mid > 6ULL * other.level * current.mid;
@@ -113,6 +121,13 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
   const Levels current = prv_measure(stereo + state->channel);
   const Levels other = prv_measure(stereo + (1 - state->channel));
   if (!state->channel) {
+    // Do not follow a competing voice through a short dip in its level.
+    // Only the extra quiet-input test waits for this 160 ms window.
+    if (other.level > 75 * MIC_PAIR_FRAMES || current.mid > 12 * MIC_PAIR_FRAMES) {
+      state->quiet_delay = 8;
+    } else if (state->quiet_delay) {
+      --state->quiet_delay;
+    }
     // A stuck input has no variation to correlate. Wait 100 ms before
     // trusting the other port, and reject a flat or saturated spare.
     if (current.level) {
@@ -150,7 +165,8 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
     }
   }
 
-  if (prv_candidate(current, other) && prv_related(stereo)) {
+  const bool allow_quiet = !state->channel && !state->quiet_delay;
+  if (prv_candidate(current, other, allow_quiet) && prv_related(stereo)) {
     if (!state->window) {
       state->matches = 0;
     }

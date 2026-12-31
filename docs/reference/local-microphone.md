@@ -18,6 +18,13 @@ inputs over 5 ms. This can help if one opening is obstructed. It cannot
 identify the speaker or reconstruct speech missing from both inputs.
 Phone streaming and system dictation retain their original input.
 
+For quiet speech, a second input between two and four times louder can
+qualify with more than three times the mid-band level and a 10% increase
+in the proportion of that band. A strong mid-band signal on the first
+input or a loud second input suppresses this extra test for eight periods.
+The same correlation, three-match requirement and fade apply. Returning
+to the first input still uses the original recovery rules.
+
 The stereo driver ring, queue and temporary frame require 12,800 extra
 bytes at the default 320 ms queue length. If the full queue would leave
 less than 8 KiB in the largest free block, allocation fails or the driver
