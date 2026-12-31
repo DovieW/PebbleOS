@@ -4,7 +4,10 @@ SDK revision 111 adds `mic_capture_start`, `mic_capture_stop` and
 `mic_capture_is_active`. A watchapp receives signed 16-bit mono PCM at
 16 kHz on its app task, in 320-sample (20 ms) callbacks. No audio is sent
 to the phone by this API. The sample pointer is valid only for the callback.
-A slow app drops frames once the two-frame kernel queue fills.
+The kernel queues up to two frames by default. On Time 2 it queues up to
+ten frames when the heap has room at startup, otherwise two. A slow app
+can still lose frames when its queue fills. Handle each frame promptly.
+Stopping capture discards unread frames.
 
 ```c
 static void on_audio(const int16_t *samples, size_t count, void *context) {

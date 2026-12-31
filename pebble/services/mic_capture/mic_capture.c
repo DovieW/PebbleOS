@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <string.h>
 
+#include <pbl/kernel/heap.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
 
@@ -17,8 +18,13 @@
 // Kernel heap, so the driver never writes into an app's heap. Freed once the mic is stopped.
 typedef struct {
   int16_t driver_frame[MIC_CAPTURE_FRAME_SAMPLES];
-  int16_t frames[2][MIC_CAPTURE_FRAME_SAMPLES];
+  int16_t frames[][MIC_CAPTURE_FRAME_SAMPLES];
 } MicCaptureBuffers;
+
+#define MIN_FRAMES 2U
+#define MAX_FRAMES CONFIG_SERVICE_MIC_CAPTURE_QUEUE_FRAMES
+// Leave room for the source FIFO (10 KiB), DMA and Bluetooth before starting the mic.
+#define START_RESERVE_BYTES (16U * 1024U)
 
 // Repeat a lost notification after 500 ms of dropped 20 ms frames.
 #define RENOTIFY_FRAMES 25
@@ -33,6 +39,7 @@ static struct {
   uint32_t session;
   Uuid app_uuid;
   MicCaptureBuffers *buffers;
+  unsigned capacity;
   unsigned head;
   unsigned count;
 } s_state;
@@ -94,8 +101,8 @@ static void prv_data(int16_t *samples, size_t count, void *unused) {
   bool post = false;
   const uint32_t session = s_state.session;
   if (s_state.active && count == MIC_CAPTURE_FRAME_SAMPLES) {
-    if (s_state.count < 2) {
-      const unsigned index = (s_state.head + s_state.count) % 2;
+    if (s_state.count < s_state.capacity) {
+      const unsigned index = (s_state.head + s_state.count) % s_state.capacity;
       memcpy(s_state.buffers->frames[index], samples, sizeof(s_state.buffers->frames[index]));
       s_state.count++;
     } else if (++s_state.dropped_frames >= RENOTIFY_FRAMES) {
@@ -132,6 +139,24 @@ void mic_capture_service_init(void) {
   s_state.event_pending = false;
 }
 
+static MicCaptureBuffers *prv_alloc_buffers(unsigned *capacity) {
+  const size_t frame_bytes = MIC_CAPTURE_FRAME_SAMPLES * sizeof(int16_t);
+  if (MAX_FRAMES > MIN_FRAMES) {
+    const size_t bytes = sizeof(MicCaptureBuffers) + MAX_FRAMES * frame_bytes;
+    unsigned used, free_bytes, largest = 0;
+    pbl_heap_stats(pbl_malloc_heap(), &used, &free_bytes, &largest);
+    if (largest >= bytes + START_RESERVE_BYTES) {
+      MicCaptureBuffers *buffers = pbl_malloc(bytes);
+      if (buffers) {
+        *capacity = MAX_FRAMES;
+        return buffers;
+      }
+    }
+  }
+  *capacity = MIN_FRAMES;
+  return pbl_malloc(sizeof(MicCaptureBuffers) + MIN_FRAMES * frame_bytes);
+}
+
 // Runs on the app task only, so starts never overlap.
 int32_t mic_capture_service_start(PebbleTask task) {
   // Taken before the focus check, so a loss right after it is caught below
@@ -160,7 +185,8 @@ int32_t mic_capture_service_start(PebbleTask task) {
     return -MicCaptureStartErrBusy;
   if (!app_db_microphone_granted(&md->uuid))
     return -MicCaptureStartErrPermissionDenied;
-  MicCaptureBuffers *buffers = pbl_malloc(sizeof(*buffers));
+  unsigned capacity;
+  MicCaptureBuffers *buffers = prv_alloc_buffers(&capacity);
   if (!buffers)
     return -MicCaptureStartErrNoMemory;
 
@@ -175,6 +201,7 @@ int32_t mic_capture_service_start(PebbleTask task) {
   const uint32_t session = s_next_session;
   s_state.session = session;
   s_state.app_uuid = md->uuid;
+  s_state.capacity = capacity;
   s_state.head = 0;
   s_state.count = 0;
   s_state.event_pending = false;
@@ -217,7 +244,7 @@ size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samp
   size_t count = 0;
   if (samples && prv_owned(task, session) && s_state.count) {
     memcpy(samples, s_state.buffers->frames[s_state.head], sizeof(s_state.buffers->frames[0]));
-    s_state.head = (s_state.head + 1) % 2;
+    s_state.head = (s_state.head + 1) % s_state.capacity;
     s_state.count--;
     s_state.dropped_frames = 0;
     count = MIC_CAPTURE_FRAME_SAMPLES;

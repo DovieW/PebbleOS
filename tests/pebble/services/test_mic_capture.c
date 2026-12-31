@@ -36,6 +36,15 @@ static MicDataHandlerCB s_handler;
 static void *s_context;
 static int16_t *s_buffer;
 static size_t s_buffer_len;
+static unsigned int s_largest_free;
+
+void pbl_heap_stats(struct pbl_heap *heap, unsigned int *used, unsigned int *free_bytes,
+                    unsigned int *max_free) {
+  cl_assert(heap == pbl_malloc_heap());
+  *used = 0;
+  *free_bytes = *max_free = s_largest_free;
+}
+
 const PebbleProcessMd *app_manager_get_current_app_md(void) {
   return s_have_md ? &s_md : nullptr;
 }
@@ -133,6 +142,7 @@ void test_mic_capture__initialize(void) {
   fake_mutex_reset(false);
   fake_settings_reset();
   fake_pbl_malloc_clear_tracking();
+  s_largest_free = 32768;
   s_md = (PebbleProcessMd){.uuid = s_app, .is_unprivileged = true};
   s_have_md = true;
   s_watchface = false;
@@ -167,6 +177,7 @@ void test_mic_capture__permission_required_and_grants_are_app_specific(void) {
 }
 
 void test_mic_capture__raw_pcm_queue_is_bounded_and_preserves_signed_samples(void) {
+  s_largest_free = 16384;
   const uint32_t session = prv_start();
   prv_deliver(-1234);
   prv_deliver(2345);
@@ -370,6 +381,7 @@ void test_mic_capture__driver_failure_leaves_no_active_capture(void) {
 }
 
 void test_mic_capture__retry_after_both_frame_notifications_fail(void) {
+  s_largest_free = 16384;
   const uint32_t session = prv_start();
   fake_event_set_try_put_fails(true);
   prv_deliver(1);
@@ -389,6 +401,7 @@ void test_mic_capture__retry_after_both_frame_notifications_fail(void) {
 }
 
 void test_mic_capture__lost_notification_is_repeated_only_after_25_drops(void) {
+  s_largest_free = 16384;
   const uint32_t session = prv_start();
   prv_deliver(1);
   prv_deliver(2);
@@ -411,4 +424,74 @@ void test_mic_capture__lost_notification_is_repeated_only_after_25_drops(void) {
   prv_deliver(9);
   prv_deliver(10);
   cl_assert_equal_i(4, fake_event_get_count());
+}
+
+void test_mic_capture__delayed_app_receives_a_burst_in_order_across_wrap(void) {
+  const uint32_t session = prv_start();
+  int16_t samples[320];
+  for (int pass = 0; pass < 3; pass++) {
+    for (int i = 0; i < 9; i++) {
+      prv_deliver(10 * pass + i);
+    }
+    for (int i = 0; i < 9; i++) {
+      cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, session, samples));
+      cl_assert_equal_i(10 * pass + i, samples[0]);
+      cl_assert_equal_i(10 * pass + i, samples[319]);
+    }
+    cl_assert_equal_i(0, mic_capture_service_read(PebbleTask_App, session, samples));
+  }
+}
+
+void test_mic_capture__a_full_queue_retries_without_overwriting_unread_audio(void) {
+  const uint32_t session = prv_start();
+  int16_t samples[320];
+  fake_event_set_try_put_fails(true);
+  for (int i = 0; i < 11; i++) {
+    prv_deliver(i);
+  }
+  cl_assert_equal_i(0, fake_event_get_count());
+  fake_event_set_try_put_fails(false);
+  prv_deliver(11);
+  cl_assert_equal_i(1, fake_event_get_count());
+  for (int i = 0; i < 10; i++) {
+    cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, session, samples));
+    cl_assert_equal_i(i, samples[0]);
+  }
+  cl_assert_equal_i(0, mic_capture_service_read(PebbleTask_App, session, samples));
+}
+
+void test_mic_capture__smaller_queue_if_the_larger_allocation_fails(void) {
+  prv_snapshot(&s_app, nullptr);
+  fake_malloc_set_largest_free_block(2048);
+  const int32_t session = mic_capture_service_start(PebbleTask_App);
+  cl_assert(session > 0);
+  prv_deliver(1);
+  prv_deliver(2);
+  prv_deliver(3);
+  int16_t samples[320];
+  for (int i = 1; i <= 2; i++) {
+    cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, session, samples));
+    cl_assert_equal_i(i, samples[0]);
+  }
+  cl_assert_equal_i(0, mic_capture_service_read(PebbleTask_App, session, samples));
+  mic_capture_service_stop(PebbleTask_App, session);
+  fake_malloc_set_largest_free_block(1024);
+  cl_assert_equal_i(-MicCaptureStartErrNoMemory, mic_capture_service_start(PebbleTask_App));
+  cl_assert(!s_running);
+}
+
+void test_mic_capture__revoking_a_backlogged_capture_discards_every_frame(void) {
+  const uint32_t session = prv_start();
+  for (int i = 0; i < 10; i++) {
+    prv_deliver(500 + i);
+  }
+  prv_snapshot(&s_other, nullptr);
+  prv_stopped(session, MicCaptureStopReasonPermissionRevoked);
+  s_largest_free = 16384;
+  const uint32_t restarted = prv_start();
+  int16_t samples[320];
+  cl_assert_equal_i(0, mic_capture_service_read(PebbleTask_App, restarted, samples));
+  prv_deliver(-1);
+  cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, restarted, samples));
+  cl_assert_equal_i(-1, samples[0]);
 }

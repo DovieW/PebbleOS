@@ -485,7 +485,7 @@ pbl_clar_test(test_mic_capture
     pebble/services/blob_db/app_db.c
     tests/fakes/fake_events.c
     tests/fakes/fake_settings.c
-  DEFINES CONFIG_SERVICE_MIC_CAPTURE
+  DEFINES CONFIG_SERVICE_MIC_CAPTURE CONFIG_SERVICE_MIC_CAPTURE_QUEUE_FRAMES=10
   OVERRIDES dummy_board
 )
 

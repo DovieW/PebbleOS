@@ -5,3 +5,13 @@ config SERVICE_MIC_CAPTURE
     bool "Local microphone capture for apps"
     depends on SERVICE_MIC_MANAGER && SERVICE_BLOB_DB && SERVICE_SERVICES_NORMAL
     default y
+
+config SERVICE_MIC_CAPTURE_QUEUE_FRAMES
+    int "Local capture queue in 20 ms frames"
+    depends on SERVICE_MIC_CAPTURE
+    range 2 16
+    default 10 if BOARD_OBELIX
+    default 2
+    help
+      Buffer short delays in the app task. Each extra frame costs 640
+      bytes during capture. Keep two frames when memory is tight.
