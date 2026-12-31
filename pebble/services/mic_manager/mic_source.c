@@ -8,6 +8,7 @@
 #endif
 
 #include <inttypes.h>
+#include <string.h>
 
 #include <pbl/drivers/audio.h>
 #include <pbl/kernel/irq.h>
@@ -64,6 +65,7 @@ static struct {
   int16_t *input;
 #ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
   MicPair pair;
+  bool paired;
 #endif
   uint8_t *fifo_storage;
   CircularBuffer fifo;
@@ -123,6 +125,13 @@ static void prv_dispatch(void *data) {
 #ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
     if (s_src.channels == 2) {
       mic_pair_select(&s_src.pair, s_src.input, s_src.buffer);
+      if (s_src.paired) {
+        memcpy(s_src.buffer, s_src.input, frame_bytes);
+        s_src.buffer[2 * PERIOD_FRAMES] = s_src.pair.channel;
+        s_src.handler(s_src.buffer, MIC_MANAGER_PAIR_WORDS, s_src.context);
+        pbl_task_wdt_feed_self();
+        continue;
+      }
     }
 #endif
     s_src.handler(s_src.buffer, s_src.buffer_len, s_src.context);
@@ -246,13 +255,15 @@ bool mic_source_start(MicClient client, MicDataHandlerCB handler, void *context,
   s_src.handler = handler;
   s_src.context = context;
   s_src.buffer = buffer;
-  s_src.buffer_len = buffer_len;
+  const bool paired = client == MicClientAppCapture && buffer_len == MIC_MANAGER_PAIR_WORDS;
+  s_src.buffer_len = paired ? PERIOD_FRAMES : buffer_len;
 #ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
-  if (client == MicClientAppCapture && buffer_len == PERIOD_FRAMES) {
+  s_src.paired = paired;
+  if (client == MicClientAppCapture && s_src.buffer_len == PERIOD_FRAMES) {
     started = prv_start_locked(2);
   }
 #endif
-  if (!started) {
+  if (!started && !paired) {
     started = prv_start_locked(MIC_MANAGER_CHANNELS);
   }
   pbl_mutex_unlock(&s_src.lock);

@@ -100,7 +100,8 @@ void sys_speaker_register_finish(void);
 bool sys_speaker_is_muted(void);
 
 //! Captures local microphone PCM for the app. See mic_capture.h.
-int32_t sys_mic_capture_start(void);
+int32_t sys_mic_capture_start(bool paired);
+uint32_t sys_mic_capture_read_pair(uint32_t session, int16_t *samples);
 uint32_t sys_mic_capture_read(uint32_t session, int16_t *samples);
 void sys_mic_capture_stop(uint32_t session);
 bool sys_mic_capture_is_active(uint32_t session);

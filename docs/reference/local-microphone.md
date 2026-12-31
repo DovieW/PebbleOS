@@ -42,6 +42,25 @@ Previously it stayed on the noisy input in all 36. With a louder spare
 cases switched. These are routing checks. They do not measure transcript
 accuracy or cover physical rubbing that reaches both microphones.
 
+### Optional paired frames on Time 2 PVT
+
+On this fork only, pass the reserved opaque context
+`(void *)(uintptr_t)0x50414952U` to request both inputs. The callback
+must check the word count. A paired period contains 641 signed 16-bit
+words. The first 640 are 320 interleaved pairs at 16 kHz in driver order.
+The final word is the selected input index (0 or 1). For a switch, blend
+the previous input into the new one over samples 0 through 79 with new
+weight i/80. Neither index implies a physical side.
+
+Older firmware can accept the context and return ordinary 320-word
+periods. Never treat these as paired. If paired startup fails due to
+memory or unavailable hardware, a caller can make a new mono request
+with a normal context. Permission, foreground and ownership rules apply
+to both modes. Each queued paired frame costs 1,282 bytes. The app
+receives only the frame size requested for its session.
+
+### Mono fallback
+
 The stereo driver ring, queue and temporary frame require 12,800 extra
 bytes at the default 320 ms queue length. If the full queue would leave
 less than 8 KiB in the largest free block, allocation fails or the driver

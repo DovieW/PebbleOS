@@ -11,6 +11,8 @@
 #define MIC_CAPTURE_FRAME_SAMPLES 320
 
 void mic_capture_service_init(void);
+int32_t mic_capture_service_start_pair(PebbleTask task);
+size_t mic_capture_service_read_pair(PebbleTask task, uint32_t session, int16_t *samples);
 // Positive session token on success; negated MicCaptureStartResult on failure.
 int32_t mic_capture_service_start(PebbleTask task);
 size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samples);

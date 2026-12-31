@@ -579,3 +579,31 @@ void test_mic_capture__alert_pressure_keeps_latest_ids_without_interrupting_capt
   cl_assert_equal_i(40, s_delivered);
   cl_assert(!s_tick);
 }
+
+void test_mic_capture__paired_capture_requires_grant_and_matching_read_size(void) {
+  int16_t audio[MIC_MANAGER_PAIR_WORDS];
+  cl_assert_equal_i(-MicCaptureStartErrPermissionDenied,
+                    mic_capture_service_start_pair(PebbleTask_App));
+  prv_snapshot(&s_app, nullptr);
+  const int32_t session = mic_capture_service_start_pair(PebbleTask_App);
+  cl_assert(session > 0);
+  cl_assert_equal_i(MIC_MANAGER_PAIR_WORDS, s_buffer_len);
+  prv_deliver(11);
+  prv_deliver(12);
+  cl_assert_equal_i(0, mic_capture_service_read(PebbleTask_App, session, audio));
+  cl_assert_equal_i(0, mic_capture_service_read_pair(PebbleTask_Worker, session, audio));
+  for (int j = 11; j <= 12; j++) {
+    cl_assert_equal_i(MIC_MANAGER_PAIR_WORDS,
+                      mic_capture_service_read_pair(PebbleTask_App, session, audio));
+    for (unsigned i = 0; i < MIC_MANAGER_PAIR_WORDS; i++)
+      cl_assert_equal_i(j, audio[i]);
+  }
+  prv_deliver(13);
+  mic_capture_service_handle_permission_changed(&s_app, false);
+  cl_assert_equal_i(0, mic_capture_service_read_pair(PebbleTask_App, session, audio));
+  const uint32_t mono = prv_start();
+  prv_deliver(15);
+  cl_assert_equal_i(0, mic_capture_service_read_pair(PebbleTask_App, mono, audio));
+  cl_assert_equal_i(320, mic_capture_service_read(PebbleTask_App, mono, audio));
+  mic_capture_service_stop(PebbleTask_App, mono);
+}

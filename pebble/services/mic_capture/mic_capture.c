@@ -16,10 +16,7 @@
 #include <process_management/pebble_process_md.h>
 
 // Kernel heap, so the driver never writes into an app's heap. Freed once the mic is stopped.
-typedef struct {
-  int16_t driver_frame[MIC_CAPTURE_FRAME_SAMPLES];
-  int16_t frames[][MIC_CAPTURE_FRAME_SAMPLES];
-} MicCaptureBuffers;
+typedef int16_t MicCaptureBuffers;
 
 #define MIN_FRAMES 2U
 #define MAX_FRAMES CONFIG_SERVICE_MIC_CAPTURE_QUEUE_FRAMES
@@ -39,6 +36,7 @@ static struct {
   uint32_t session;
   Uuid app_uuid;
   MicCaptureBuffers *buffers;
+  unsigned words;
   unsigned capacity;
   unsigned head;
   unsigned count;
@@ -100,10 +98,10 @@ static void prv_data(int16_t *samples, size_t count, void *unused) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   bool post = false;
   const uint32_t session = s_state.session;
-  if (s_state.active && count == MIC_CAPTURE_FRAME_SAMPLES) {
+  if (s_state.active && count == s_state.words) {
     if (s_state.count < s_state.capacity) {
       const unsigned index = (s_state.head + s_state.count) % s_state.capacity;
-      memcpy(s_state.buffers->frames[index], samples, sizeof(s_state.buffers->frames[index]));
+      memcpy(s_state.buffers + (1 + index) * count, samples, count * sizeof(*samples));
       s_state.count++;
     } else if (++s_state.dropped_frames >= RENOTIFY_FRAMES) {
       s_state.event_pending = false;
@@ -139,10 +137,10 @@ void mic_capture_service_init(void) {
   s_state.event_pending = false;
 }
 
-static MicCaptureBuffers *prv_alloc_buffers(unsigned *capacity) {
-  const size_t frame_bytes = MIC_CAPTURE_FRAME_SAMPLES * sizeof(int16_t);
+static MicCaptureBuffers *prv_alloc_buffers(unsigned *capacity, unsigned words) {
+  const size_t frame_bytes = words * sizeof(int16_t);
   if (MAX_FRAMES > MIN_FRAMES) {
-    const size_t bytes = sizeof(MicCaptureBuffers) + MAX_FRAMES * frame_bytes;
+    const size_t bytes = (1 + MAX_FRAMES) * frame_bytes;
     unsigned used, free_bytes, largest = 0;
     pbl_heap_stats(pbl_malloc_heap(), &used, &free_bytes, &largest);
     if (largest >= bytes + START_RESERVE_BYTES) {
@@ -154,11 +152,11 @@ static MicCaptureBuffers *prv_alloc_buffers(unsigned *capacity) {
     }
   }
   *capacity = MIN_FRAMES;
-  return pbl_malloc(sizeof(MicCaptureBuffers) + MIN_FRAMES * frame_bytes);
+  return pbl_malloc((1 + MIN_FRAMES) * frame_bytes);
 }
 
 // Runs on the app task only, so starts never overlap.
-int32_t mic_capture_service_start(PebbleTask task) {
+static int32_t prv_start(PebbleTask task, unsigned words) {
   // Taken before the focus check, so a loss right after it is caught below
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const uint32_t focus_losses = s_focus_losses;
@@ -186,7 +184,7 @@ int32_t mic_capture_service_start(PebbleTask task) {
   if (!app_db_microphone_granted(&md->uuid))
     return -MicCaptureStartErrPermissionDenied;
   unsigned capacity;
-  MicCaptureBuffers *buffers = prv_alloc_buffers(&capacity);
+  MicCaptureBuffers *buffers = prv_alloc_buffers(&capacity, words);
   if (!buffers)
     return -MicCaptureStartErrNoMemory;
 
@@ -201,6 +199,7 @@ int32_t mic_capture_service_start(PebbleTask task) {
   const uint32_t session = s_next_session;
   s_state.session = session;
   s_state.app_uuid = md->uuid;
+  s_state.words = words;
   s_state.capacity = capacity;
   s_state.head = 0;
   s_state.count = 0;
@@ -211,9 +210,8 @@ int32_t mic_capture_service_start(PebbleTask task) {
   s_state.active = true;
   pbl_mutex_unlock(&s_lock);
 
-  const bool acquired =
-      mic_manager_acquire(MicClientAppCapture, prv_data, nullptr, buffers->driver_frame,
-                          MIC_CAPTURE_FRAME_SAMPLES, prv_preempted, nullptr);
+  const bool acquired = mic_manager_acquire(MicClientAppCapture, prv_data, nullptr, buffers, words,
+                                            prv_preempted, nullptr);
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   // A stop meanwhile already told the app and left the buffers to us
@@ -233,21 +231,29 @@ int32_t mic_capture_service_start(PebbleTask task) {
   return mic_manager_is_busy() ? -MicCaptureStartErrBusy : -MicCaptureStartErrUnavailable;
 }
 
+int32_t mic_capture_service_start(PebbleTask task) {
+  return prv_start(task, MIC_CAPTURE_FRAME_SAMPLES);
+}
+
+int32_t mic_capture_service_start_pair(PebbleTask task) {
+  return prv_start(task, MIC_MANAGER_PAIR_WORDS);
+}
+
 static bool prv_owned(PebbleTask task, uint32_t session) {
   const PebbleProcessMd *md = app_manager_get_current_app_md();
   return task == PebbleTask_App && md && s_state.active && s_state.session == session &&
          uuid_equal(&md->uuid, &s_state.app_uuid);
 }
 
-size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samples) {
+static size_t prv_read(PebbleTask task, uint32_t session, int16_t *samples, unsigned words) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   size_t count = 0;
-  if (samples && prv_owned(task, session) && s_state.count) {
-    memcpy(samples, s_state.buffers->frames[s_state.head], sizeof(s_state.buffers->frames[0]));
+  if (samples && words == s_state.words && prv_owned(task, session) && s_state.count) {
+    memcpy(samples, s_state.buffers + (1 + s_state.head) * words, words * sizeof(*samples));
     s_state.head = (s_state.head + 1) % s_state.capacity;
     s_state.count--;
     s_state.dropped_frames = 0;
-    count = MIC_CAPTURE_FRAME_SAMPLES;
+    count = words;
     s_state.event_pending = s_state.count != 0;
   }
   const bool post = count && s_state.event_pending;
@@ -256,6 +262,14 @@ size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samp
   if (post)
     prv_post(MicCaptureEventData, session, 0);
   return count;
+}
+
+size_t mic_capture_service_read(PebbleTask task, uint32_t session, int16_t *samples) {
+  return prv_read(task, session, samples, MIC_CAPTURE_FRAME_SAMPLES);
+}
+
+size_t mic_capture_service_read_pair(PebbleTask task, uint32_t session, int16_t *samples) {
+  return prv_read(task, session, samples, MIC_MANAGER_PAIR_WORDS);
 }
 
 bool mic_capture_service_recording(void) {

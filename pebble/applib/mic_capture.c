@@ -6,8 +6,13 @@
 #include <kernel/events.h>
 #include <kernel/pebble_tasks.h>
 #include <pebble/services/mic_capture.h>
+#include <pebble/services/mic_manager.h>
 #include <process_state/app_state/app_state.h>
 #include <syscall/syscall.h>
+
+// Reserved opaque context for paired capture on this fork. Never dereferenced.
+// On stock firmware the same request continues to produce ordinary mono.
+#define PAIR_CONTEXT ((void *)(uintptr_t)0x50414952U)
 
 static MicCaptureState *prv_state(void) {
   return pebble_task_get_current() == PebbleTask_App ? app_state_get_mic_capture_state() : nullptr;
@@ -26,7 +31,9 @@ static void prv_event(PebbleEvent *event, void *context) {
     return;
   }
   if (event->mic_capture.type == MicCaptureEventData) {
-    const size_t count = sys_mic_capture_read(state->session, state->frame);
+    const size_t count = state->context == PAIR_CONTEXT
+                             ? sys_mic_capture_read_pair(state->session, state->frame)
+                             : sys_mic_capture_read(state->session, state->frame);
     if (count) {
       state->handlers.data(state->frame, count, state->context);
     }
@@ -47,15 +54,21 @@ MicCaptureStartResult mic_capture_start(MicCaptureHandlers handlers, void *conte
   if (state->session)
     return MicCaptureStartErrBusy;
   // Kept until the app exits, so a data handler that stops capture can still read its samples
-  if (!state->frame)
-    state->frame = applib_malloc(MIC_CAPTURE_FRAME_SAMPLES * sizeof(*state->frame));
+  if (!state->frame) {
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+    const unsigned words = MIC_MANAGER_PAIR_WORDS;
+#else
+    const unsigned words = MIC_CAPTURE_FRAME_SAMPLES;
+#endif
+    state->frame = applib_malloc(words * sizeof(*state->frame));
+  }
   if (!state->frame)
     return MicCaptureStartErrNoMemory;
   state->handlers = handlers;
   state->context = context;
   // Subscribe before starting hardware so the first frame cannot be lost.
   event_service_client_subscribe(&state->event_info);
-  const int32_t result = sys_mic_capture_start();
+  const int32_t result = sys_mic_capture_start(context == PAIR_CONTEXT);
   if (result <= 0) {
     prv_teardown(state);
     return (MicCaptureStartResult)-result;

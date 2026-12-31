@@ -22,6 +22,9 @@
 //! Channels of the frames clients receive.
 #define MIC_MANAGER_CHANNELS 1
 
+// Explicit app capture format, 320 interleaved pairs and the selected lane.
+#define MIC_MANAGER_PAIR_WORDS 641U
+
 //! Handler for a full frame of captured audio, called on SysWorkq.
 //! @param samples Captured samples, the buffer passed when acquiring.
 //! @param sample_count Number of 16-bit samples in @p samples.

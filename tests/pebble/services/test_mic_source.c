@@ -22,7 +22,7 @@ const struct pbl_audio *const MIC = nullptr;
 
 static struct pbl_audio_stream s_stream;
 static pbl_work_call_fn_t s_work;
-static int16_t s_buffer[PERIOD * 2];
+static int16_t s_buffer[MIC_MANAGER_PAIR_WORDS];
 static int16_t s_first[MAX_CALLS], s_last[MAX_CALLS];
 static unsigned s_calls, s_starts, s_periods, s_allocations;
 static bool s_reject_work, s_reject_stereo, s_fail_ring, s_fail_fifo, s_locked;
@@ -264,4 +264,19 @@ void test_mic_source__pending_work_survives_change_of_frame_size(void) {
   cl_assert_equal_i(1, s_calls);
   cl_assert_equal_i(2, s_first[0]);
   cl_assert_equal_i(2, s_last[0]);
+}
+
+void test_mic_source__paired_period_contains_both_lanes_and_selector(void) {
+  s_reject_stereo = true;
+  cl_assert(!prv_start(MicClientAppCapture, MIC_MANAGER_PAIR_WORDS));
+  s_reject_stereo = false;
+  cl_assert(prv_start(MicClientAppCapture, MIC_MANAGER_PAIR_WORDS));
+  cl_assert_equal_i(2, s_stream.channels);
+  prv_period(77);
+  prv_dispatch();
+  for (unsigned i = 0; i < PERIOD; ++i) {
+    cl_assert_equal_i(77, s_buffer[2 * i]);
+    cl_assert_equal_i(-77, s_buffer[2 * i + 1]);
+  }
+  cl_assert_equal_i(0, s_last[0]);
 }
