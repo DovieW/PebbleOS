@@ -11,7 +11,8 @@
 
 //! Records from the board microphone and hands frames of @p buffer_len samples to @p handler on
 //! SysWorkq. The buffer is owned by the source until mic_source_stop() returns.
-bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len);
+bool mic_source_start(MicClient client, MicDataHandlerCB handler, void *context, int16_t *buffer,
+                      size_t buffer_len);
 
 //! Stops recording. No handler runs once it returns.
 void mic_source_stop(void);

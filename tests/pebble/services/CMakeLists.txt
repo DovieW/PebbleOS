@@ -291,6 +291,22 @@ pbl_clar_test(test_app_cache
   OVERRIDES dummy_board
 )
 
+pbl_clar_test(test_mic_pair
+  SOURCES pebble/services/mic_manager/mic_pair.c
+)
+
+pbl_clar_test(test_mic_source
+  SOURCES
+    pebble/services/mic_manager/mic_source.c
+    pebble/services/mic_manager/mic_pair.c
+  DEFINES
+    CONFIG_SERVICE_MIC_MANAGER_PAIR
+    CONFIG_SERVICE_MIC_MANAGER_QUEUE_MAX_MS=320
+    CONFIG_SERVICE_MIC_MANAGER_QUEUE_MIN_MS=128
+    CONFIG_SCRATCH_HEAP_SHARED
+  OVERRIDES dummy_board
+)
+
 pbl_clar_test(test_mic_manager
   SOURCES
     pebble/services/mic_manager/mic_manager.c

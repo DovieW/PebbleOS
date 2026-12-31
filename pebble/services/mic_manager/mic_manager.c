@@ -74,7 +74,7 @@ static void prv_unlock(void) {
 static bool prv_start_locked(MicClient client, MicDataHandlerCB handler, void *context,
                              int16_t *buffer, size_t buffer_len, MicManagerPreemptedCb on_preempted,
                              void *preempt_context) {
-  if (!mic_source_start(handler, context, buffer, buffer_len)) {
+  if (!mic_source_start(client, handler, context, buffer, buffer_len)) {
     PBL_LOG_WRN("Mic failed to start for client %u", client);
     return false;
   }

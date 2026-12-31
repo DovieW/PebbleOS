@@ -9,6 +9,22 @@ ten frames when the heap has room at startup, otherwise two. A slow app
 can still lose frames when its queue fills. Handle each frame promptly.
 Stopping capture discards unread frames.
 
+On Time 2 production boards (`obelix@pvt`), `CONFIG_SERVICE_MIC_MANAGER_PAIR`
+enables both microphone inputs for local app capture. The source starts
+with the first input and returns one mono frame per period. It compares
+the two signals when one sounds muffled, clipped or dominated by rumble.
+It favors the first input if the evidence is weak, and fades between
+inputs over 5 ms. This can help if one opening is obstructed. It cannot
+identify the speaker or reconstruct speech missing from both inputs.
+Phone streaming and system dictation retain their original input.
+
+The stereo driver ring, queue and temporary frame require 12,800 extra
+bytes at the default 320 ms queue length. If the full queue would leave
+less than 8 KiB in the largest free block, allocation fails or the driver
+rejects stereo, the source tries the standard mono configuration. Input
+selection runs outside the interrupt handler. It starts fresh with each
+capture. The microphone permission and the app callback stay the same.
+
 ```c
 static void on_audio(const int16_t *samples, size_t count, void *context) {
   // Consume or copy samples here.

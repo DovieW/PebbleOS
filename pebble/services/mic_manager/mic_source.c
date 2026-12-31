@@ -3,6 +3,10 @@
 
 #include "mic_source.h"
 
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+#include "mic_pair.h"
+#endif
+
 #include <inttypes.h>
 
 #include <pbl/drivers/audio.h>
@@ -32,6 +36,13 @@ PBL_LOG_MODULE_DECLARE(service_mic_manager, CONFIG_SERVICE_MIC_MANAGER_LOG_LEVEL
 
 static_assert(FIFO_MIN_MS <= FIFO_MS, "mic queue minimum exceeds its maximum");
 
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+static_assert(PERIOD_FRAMES == MIC_PAIR_FRAMES);
+static_assert(2 * FIFO_BYTES(FIFO_MS) <= UINT16_MAX);
+// Keep the full queue and leave room for the Bluetooth stack on the shared heap.
+#define PAIR_HEAP_RESERVE_BYTES (8U * 1024U)
+#endif
+
 #ifdef CONFIG_SCRATCH_HEAP_SHARED
 // Heap left for the Bluetooth packets that carry the audio
 #define FIFO_HEAP_RESERVE_BYTES 2048U
@@ -48,7 +59,12 @@ static struct {
   bool initialized;
   bool running;
   volatile bool dispatch_pending;
+  uint8_t channels;
   int16_t *ring;
+  int16_t *input;
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+  MicPair pair;
+#endif
   uint8_t *fifo_storage;
   CircularBuffer fifo;
   MicDataHandlerCB handler;
@@ -70,7 +86,7 @@ static void prv_schedule_from_isr(void) {
 //! Runs from the device interrupt: queue the period, dropping the oldest samples when full.
 static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir dir, void *period,
                             const struct pbl_audio_pos *pos, void *arg) {
-  const uint16_t bytes = PERIOD_FRAMES * MIC_MANAGER_CHANNELS * sizeof(int16_t);
+  const uint16_t bytes = PERIOD_FRAMES * s_src.channels * sizeof(int16_t);
   const uint16_t space = circular_buffer_get_write_space_remaining(&s_src.fifo);
 
   if (space < bytes) {
@@ -79,23 +95,23 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
   (void)circular_buffer_write(&s_src.fifo, period, bytes);
   (void)pbl_audio_period_ready(audio, dir, period);
 
-  if (!s_src.dispatch_pending &&
-      circular_buffer_get_read_space_remaining(&s_src.fifo) >= s_src.buffer_len * sizeof(int16_t)) {
+  if (!s_src.dispatch_pending && circular_buffer_get_read_space_remaining(&s_src.fifo) >=
+                                     s_src.buffer_len * s_src.channels * sizeof(int16_t)) {
     prv_schedule_from_isr();
   }
 }
 
 static void prv_dispatch(void *data) {
-  const uint16_t frame_bytes = s_src.buffer_len * sizeof(int16_t);
   bool more = false;
 
   pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
+  const uint16_t frame_bytes = s_src.buffer_len * s_src.channels * sizeof(int16_t);
 
   for (uint32_t i = 0; i < MAX_FRAMES_PER_CALLBACK && s_src.running; i++) {
     pbl_irq_lock();
     const bool ready = circular_buffer_get_read_space_remaining(&s_src.fifo) >= frame_bytes;
     if (ready) {
-      (void)circular_buffer_copy(&s_src.fifo, s_src.buffer, frame_bytes);
+      (void)circular_buffer_copy(&s_src.fifo, s_src.input, frame_bytes);
       circular_buffer_consume(&s_src.fifo, frame_bytes);
     }
     pbl_irq_unlock();
@@ -104,6 +120,11 @@ static void prv_dispatch(void *data) {
       break;
     }
 
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+    if (s_src.channels == 2) {
+      mic_pair_select(&s_src.pair, s_src.input, s_src.buffer);
+    }
+#endif
     s_src.handler(s_src.buffer, s_src.buffer_len, s_src.context);
     pbl_task_wdt_feed_self();
   }
@@ -125,6 +146,15 @@ static uint8_t *prv_alloc_fifo(uint16_t *size) {
 
   pbl_scratch_get_stats(&stats);
   const size_t max_free = stats.max_free;
+
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+  if (s_src.channels == 2) {
+    // Keep one period after the FIFO to select a channel with interrupts enabled.
+    *size = 2 * FIFO_BYTES(FIFO_MS);
+    const size_t bytes = *size + 2 * PERIOD_FRAMES * sizeof(int16_t);
+    return max_free >= bytes + PAIR_HEAP_RESERVE_BYTES ? pbl_scratch_malloc(bytes) : nullptr;
+  }
+#endif
 
   for (uint32_t ms = FIFO_MS; ms >= FIFO_MIN_MS; ms -= FIFO_STEP_MS) {
     uint8_t *storage = nullptr;
@@ -151,12 +181,13 @@ static void prv_free_locked(void) {
   pbl_scratch_free(s_src.fifo_storage);
   s_src.ring = nullptr;
   s_src.fifo_storage = nullptr;
+  s_src.input = nullptr;
 }
 
-static bool prv_start_locked(void) {
+static bool prv_start_locked(uint8_t channels) {
   struct pbl_audio_stream stream = {
     .rate = MIC_MANAGER_SAMPLE_RATE,
-    .channels = MIC_MANAGER_CHANNELS,
+    .channels = channels,
     .period_frames = PERIOD_FRAMES,
     .periods = PERIODS,
     .period_done = prv_period_done,
@@ -164,6 +195,7 @@ static bool prv_start_locked(void) {
   uint16_t fifo_size;
   int ret;
 
+  s_src.channels = channels;
   s_src.ring = pbl_audio_buf_alloc(pbl_audio_ring_bytes(&stream));
   s_src.fifo_storage = s_src.ring != nullptr ? prv_alloc_fifo(&fifo_size) : nullptr;
   if (s_src.fifo_storage == nullptr) {
@@ -172,8 +204,16 @@ static bool prv_start_locked(void) {
   }
 
   circular_buffer_init(&s_src.fifo, s_src.fifo_storage, fifo_size);
+  s_src.input = s_src.buffer;
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+  if (channels == 2) {
+    s_src.input = (int16_t *)(s_src.fifo_storage + fifo_size);
+    s_src.pair = (MicPair){};
+  }
+#endif
   stream.buf = s_src.ring;
-  s_src.dispatch_pending = false;
+  // A dispatch queued before preemption still runs. It will read only
+  // the new FIFO under the lock, using this client's input frame size.
   s_src.running = true;
 
   ret = pbl_audio_start(MIC, PBL_AUDIO_CAPTURE, &stream);
@@ -184,11 +224,13 @@ static bool prv_start_locked(void) {
     return false;
   }
 
+  PBL_LOG_DBG("Mic started with %u input channels", (unsigned)channels);
   return true;
 }
 
-bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len) {
-  bool started;
+bool mic_source_start(MicClient client, MicDataHandlerCB handler, void *context, int16_t *buffer,
+                      size_t buffer_len) {
+  bool started = false;
 
   if (!s_src.initialized) {
     pbl_mutex_init(&s_src.lock);
@@ -205,7 +247,14 @@ bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, 
   s_src.context = context;
   s_src.buffer = buffer;
   s_src.buffer_len = buffer_len;
-  started = prv_start_locked();
+#ifdef CONFIG_SERVICE_MIC_MANAGER_PAIR
+  if (client == MicClientAppCapture && buffer_len == PERIOD_FRAMES) {
+    started = prv_start_locked(2);
+  }
+#endif
+  if (!started) {
+    started = prv_start_locked(MIC_MANAGER_CHANNELS);
+  }
   pbl_mutex_unlock(&s_src.lock);
 
   return started;

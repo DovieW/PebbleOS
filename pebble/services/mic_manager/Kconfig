@@ -10,6 +10,16 @@ config SERVICE_MIC_MANAGER
 
 if SERVICE_MIC_MANAGER
 
+config SERVICE_MIC_MANAGER_PAIR
+    bool "Use both Time 2 microphones for app capture"
+    depends on BOARD_OBELIX_PVT && SERVICE_MIC_CAPTURE
+    default y
+    help
+      For 20 ms local app capture, choose between the two microphone
+      inputs when one port sounds muffled. Keep the usual mono stream
+      for clients. If stereo cannot start with a full queue and memory
+      to spare, record with the original single microphone instead.
+
 config SERVICE_MIC_MANAGER_QUEUE_MAX_MS
     int "Longest microphone queue, in milliseconds"
     range 32 320

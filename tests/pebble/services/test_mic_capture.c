@@ -64,7 +64,9 @@ int pbl_fs_unlink(const char *path) {
   return 0;
 }
 
-bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t len) {
+bool mic_source_start(MicClient client, MicDataHandlerCB handler, void *context, int16_t *buffer,
+                      size_t len) {
+  cl_assert(client == MicClientAppCapture || client == MicClientVoiceDictation);
   if (s_running || s_driver_fails)
     return false;
   s_running = true;

@@ -24,8 +24,8 @@ static int s_stop_count;
 static MicDataHandlerCB s_handler;
 static int16_t *s_buffer;
 
-bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *audio_buffer,
-                      size_t audio_buffer_len) {
+bool mic_source_start(MicClient client, MicDataHandlerCB data_handler, void *context,
+                      int16_t *audio_buffer, size_t audio_buffer_len) {
   if (s_mic_running) {
     return false;
   }
