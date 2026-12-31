@@ -25,6 +25,23 @@ input or a loud second input suppresses this extra test for eight periods.
 The same correlation, three-match requirement and fade apply. Returning
 to the first input still uses the original recovery rules.
 
+A scrape can hide the shared voice on one side. For one second after
+the two microphones agree at comparable levels, four consecutive 20 ms
+periods of much stronger, rougher audio on one side can trigger a fade
+to the other input. The spare must still have signal and no clipping.
+After leaving the primary this way, wait for 360 ms clear of the scrape
+before returning. Loss or clipping of the spare can end that wait early.
+
+To exercise the selector, feed identical speech to both inputs, delay
+the spare by one sample and scale it to 92%. Add two seconds of white
+noise smoothed with weights [1, 2, 2, 1] to the primary at 9 dB above
+the speech RMS. In a host test with four synthetic voices, three levels
+and three onset times the selector changed inputs in all 36 cases.
+Previously it stayed on the noisy input in all 36. With a louder spare
+(118%), weights [1, 2, 3, 2, 1] and about 7 dB interference, 68 of 72
+cases switched. These are routing checks. They do not measure transcript
+accuracy or cover physical rubbing that reaches both microphones.
+
 The stereo driver ring, queue and temporary frame require 12,800 extra
 bytes at the default 320 ms queue length. If the full queue would leave
 less than 8 KiB in the largest free block, allocation fails or the driver

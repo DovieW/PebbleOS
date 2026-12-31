@@ -6,8 +6,9 @@
 #include <stdbool.h>
 #include <stdlib.h>
 
-#define GROUPS       (MIC_PAIR_FRAMES / 8)
-#define FADE_SAMPLES 80U
+#define CONTACT_FRAMES 4U
+#define GROUPS         (MIC_PAIR_FRAMES / 8)
+#define FADE_SAMPLES   80U
 
 typedef struct {
   uint32_t level;
@@ -117,9 +118,49 @@ static bool prv_related(const int16_t *stereo) {
   return false;
 }
 
+// A scrape can mask the shared voice entirely. Establish agreement before
+// the burst, then look for sustained, one-sided broadband interference.
+static bool prv_rough(Levels a, Levels b) {
+  return a.level > 8 * MIC_PAIR_FRAMES && a.level > 2 * b.level && a.high * 5 > a.level * 2 &&
+         a.high > 4 * b.high && 2ULL * a.high * b.level > 3ULL * b.high * a.level;
+}
+
+static bool prv_contact(MicPair *state, const int16_t *stereo, Levels current, Levels other) {
+  if (current.level > 3 * MIC_PAIR_FRAMES && other.level > 3 * MIC_PAIR_FRAMES &&
+      current.level < 2 * other.level && other.level < 2 * current.level && prv_related(stereo)) {
+    state->shared = 50; // Trust this pair for one second.
+  } else if (state->shared) {
+    --state->shared;
+  }
+  if (state->shared && !other.clipped && other.level >= 2 * MIC_PAIR_FRAMES &&
+      prv_rough(current, other)) {
+    if (++state->contact >= CONTACT_FRAMES) { // Four consecutive periods (80 ms).
+      return true;
+    }
+  } else {
+    state->contact = 0;
+  }
+  return false;
+}
+
 static bool prv_switch(MicPair *state, const int16_t *stereo) {
   const Levels current = prv_measure(stereo + state->channel);
   const Levels other = prv_measure(stereo + (1 - state->channel));
+  if (state->bypass) {
+    // Do not bounce back between short gaps in the same scrape.
+    if (!current.level || (current.clipped > 4 && !other.clipped)) {
+      return true;
+    }
+    if (prv_rough(other, current)) {
+      state->clear = 0;
+    } else if (++state->clear >= 18) { // 360 ms without interference.
+      return true;
+    }
+    return false;
+  }
+  if (prv_contact(state, stereo, current, other)) {
+    return true;
+  }
   if (!state->channel) {
     // Do not follow a competing voice through a short dip in its level.
     // Only the extra quiet-input test waits for this 160 ms window.
@@ -153,6 +194,10 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
     if (!current.level || (current.clipped > 4 && !other.clipped)) {
       return true;
     }
+    if (prv_rough(other, current)) {
+      state->recovery = 0;
+      return false;
+    }
     // Return to the normal input promptly once it recovers.
     if (other.mid > 9 * MIC_PAIR_FRAMES && 2 * other.mid > current.mid &&
         2 * other.mid > other.level) {
@@ -166,7 +211,8 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
   }
 
   const bool allow_quiet = !state->channel && !state->quiet_delay;
-  if (prv_candidate(current, other, allow_quiet) && prv_related(stereo)) {
+  if (!prv_rough(other, current) && prv_candidate(current, other, allow_quiet) &&
+      prv_related(stereo)) {
     if (!state->window) {
       state->matches = 0;
     }
@@ -185,7 +231,8 @@ void mic_pair_select(MicPair *state, const int16_t *stereo, int16_t *mono) {
   const unsigned before = state->channel;
   unsigned i = 0;
   if (prv_switch(state, stereo)) {
-    *state = (MicPair){.channel = 1U - before};
+    *state =
+        (MicPair){.channel = 1U - before, .bypass = state->contact >= CONTACT_FRAMES && !before};
     for (; i < FADE_SAMPLES; ++i) {
       const int32_t old = stereo[2 * i + before];
       const int32_t next = stereo[2 * i + state->channel];

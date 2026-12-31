@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Dovie Weinstock */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <stdbool.h>
+#include <string.h>
+
 #include <clar.h>
 #include <services/mic_manager/mic_pair.h>
 
@@ -204,4 +207,77 @@ void test_mic_pair__quiet_gain_alone_keeps_primary(void) {
     mic_pair_select(&state, s_stereo, s_out);
     prv_assert_lane(0, 0);
   }
+}
+
+static void prv_contact_frame(bool scratch, bool both) {
+  uint32_t noise = 137;
+  for (unsigned i = 0; i < MIC_PAIR_FRAMES; ++i) {
+    noise = noise * 1664525U + 1013904223U;
+    const int16_t rub = scratch ? (int)(noise >> 23) - 256 : 0;
+    s_stereo[2 * i] = prv_sine(i) + rub;
+    s_stereo[2 * i + 1] = prv_sine(i) + (both ? rub : 0);
+  }
+}
+
+void test_mic_pair__scrape_after_shared_speech_fades_and_recovers(void) {
+  MicPair state = {};
+  prv_contact_frame(false, false);
+  mic_pair_select(&state, s_stereo, s_out);
+  prv_contact_frame(true, false);
+  for (unsigned i = 0; i < 3; i++) {
+    mic_pair_select(&state, s_stereo, s_out);
+    prv_assert_lane(0, 0);
+  }
+  mic_pair_select(&state, s_stereo, s_out);
+  cl_assert_equal_i(s_stereo[0], s_out[0]);
+  prv_assert_lane(1, 80);
+  for (unsigned i = 0; i < 100; i++) {
+    mic_pair_select(&state, s_stereo, s_out);
+    prv_assert_lane(1, 0);
+  }
+  prv_contact_frame(false, false);
+  for (unsigned i = 0; i < 17; i++) {
+    mic_pair_select(&state, s_stereo, s_out);
+    cl_assert_equal_i(1, state.channel);
+  }
+  mic_pair_select(&state, s_stereo, s_out);
+  cl_assert_equal_i(0, state.channel);
+}
+
+void test_mic_pair__contact_requires_recent_agreement_and_one_clear_side(void) {
+  for (int variant = 0; variant < 5; variant++) {
+    MicPair state = {};
+    if (variant != 0) {
+      prv_contact_frame(false, false);
+      mic_pair_select(&state, s_stereo, s_out);
+    }
+    if (variant == 1) {
+      memset(s_stereo, 0, sizeof(s_stereo));
+      for (int i = 0; i < 51; i++)
+        mic_pair_select(&state, s_stereo, s_out);
+    }
+    for (int i = 0; i < 30; i++) {
+      prv_contact_frame(variant != 3 || i % 4 != 3, variant == 2);
+      if (variant == 4) {
+        for (unsigned j = 0; j < MIC_PAIR_FRAMES; j++)
+          s_stereo[2 * j + 1] = 0;
+      }
+      mic_pair_select(&state, s_stereo, s_out);
+      cl_assert_equal_i(0, state.channel);
+    }
+  }
+}
+
+void test_mic_pair__avoid_scraping_primary_until_secondary_fails(void) {
+  MicPair state = {.channel = 1};
+  prv_contact_frame(true, false);
+  for (unsigned i = 0; i < 30; i++) {
+    mic_pair_select(&state, s_stereo, s_out);
+    prv_assert_lane(1, 0);
+  }
+  for (unsigned i = 0; i < MIC_PAIR_FRAMES; i++) {
+    s_stereo[2 * i + 1] = 0;
+  }
+  mic_pair_select(&state, s_stereo, s_out);
+  prv_assert_lane(0, 80);
 }
