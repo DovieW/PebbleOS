@@ -19,6 +19,7 @@
 /** @cond INTERNAL_HIDDEN */
 struct pbl_led_aw2016_state {
   bool enabled;
+  uint8_t current[3];
 };
 /** @endcond */
 

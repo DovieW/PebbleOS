@@ -9,6 +9,7 @@
 #include <pbl/drivers/led/driver.h>
 #include <pbl/kernel/delay.h>
 #include <pbl/logging/logging.h>
+#include <pbl/util/math.h>
 #include <pbl/util/misc.h>
 #include <pbl/util/size.h>
 
@@ -32,20 +33,10 @@ PBL_LOG_MODULE_DECLARE(driver_led, CONFIG_DRIVER_LED_LOG_LEVEL);
 #define AW2016_REG_LCTR_LE2_EN     (1U << 1U)
 #define AW2016_REG_LCTR_LE1_EN     (1U << 0U)
 
-#define AW2016_REG_LCFG1         0x31U
-#define AW2016_REG_LCFG1_CUR_MAX 0x0FU
-
-#define AW2016_REG_LCFG2         0x32U
-#define AW2016_REG_LCFG2_CUR_MAX 0x0FU
-
-#define AW2016_REG_LCFG3         0x33U
-#define AW2016_REG_LCFG3_CUR_MAX 0x0FU
-
-#define AW2016_REG_PWM1 0x34U
-
-#define AW2016_REG_PWM2 0x35U
-
-#define AW2016_REG_PWM3 0x36U
+#define AW2016_REG_LCFG1 0x31U
+#define AW2016_REG_PWM1  0x34U
+#define AW2016_CUR_MAX   15U
+#define AW2016_CHANNELS  3U
 
 // Not in datasheet: measured empirically
 #define AW2016_STARTUP_MS 1U
@@ -92,18 +83,23 @@ static const uint8_t s_config[][2] = {
   {AW2016_REG_GCR2, AW2016_REG_GCR2_IMAX_30MA},
   {AW2016_REG_LCTR, AW2016_REG_LCTR_EXP_LINEAR | AW2016_REG_LCTR_LE3_EN | AW2016_REG_LCTR_LE2_EN |
                         AW2016_REG_LCTR_LE1_EN},
-  {AW2016_REG_LCFG1, AW2016_REG_LCFG1_CUR_MAX},
-  {AW2016_REG_LCFG2, AW2016_REG_LCFG2_CUR_MAX},
-  {AW2016_REG_LCFG3, AW2016_REG_LCFG3_CUR_MAX},
 };
 
-static void prv_color_regs(uint8_t regs[3][2], uint32_t rgb_color, uint8_t brightness) {
-  regs[0][0] = AW2016_REG_PWM1;
-  regs[0][1] = ((rgb_color >> 16) & 0xFFU) * brightness / PBL_LED_BRIGHTNESS_MAX;
-  regs[1][0] = AW2016_REG_PWM2;
-  regs[1][1] = ((rgb_color >> 8) & 0xFFU) * brightness / PBL_LED_BRIGHTNESS_MAX;
-  regs[2][0] = AW2016_REG_PWM3;
-  regs[2][1] = (rgb_color & 0xFFU) * brightness / PBL_LED_BRIGHTNESS_MAX;
+// The AW2016 dims at 250 Hz. Full-current pulses couple that tone and its
+// harmonics into the microphone. Use the lowest current step that can supply
+// the requested light, then round the linear duty down to stay within budget.
+static void prv_color_regs(uint8_t regs[AW2016_CHANNELS * 2U][2], uint32_t rgb_color,
+                           uint8_t brightness) {
+  for (unsigned int i = 0; i < AW2016_CHANNELS; ++i) {
+    const unsigned int channel = (rgb_color >> (16U - 8U * i)) & 0xffU;
+    const unsigned int level = channel * brightness / PBL_LED_BRIGHTNESS_MAX;
+    const unsigned int target = level * AW2016_CUR_MAX;
+    const unsigned int current = PBL_DIV_ROUND_UP(target, UINT8_MAX);
+    regs[i][0] = AW2016_REG_LCFG1 + i;
+    regs[i][1] = current;
+    regs[i + AW2016_CHANNELS][0] = AW2016_REG_PWM1 + i;
+    regs[i + AW2016_CHANNELS][1] = current ? target / current : 0U;
+  }
 }
 
 static int prv_enable(const struct pbl_led_aw2016 *dev) {
@@ -117,16 +113,42 @@ static int prv_enable(const struct pbl_led_aw2016 *dev) {
   // Only GCR1 is writable until the oscillator runs, and writes are still acknowledged
   pbl_sleep_ms(AW2016_STARTUP_MS);
 
+  // Re-establish a known current after standby or a failed write.
+  for (unsigned int i = 0; i < AW2016_CHANNELS; ++i) {
+    ret = prv_write_register(dev, AW2016_REG_LCFG1 + i, 0U);
+    if (ret != 0) {
+      return ret;
+    }
+    dev->state->current[i] = 0U;
+  }
+
   return prv_write_registers(dev, &s_config[1], PBL_ARRAY_SIZE(s_config) - 1U);
 }
 
-static int prv_write_color(const struct pbl_led_aw2016 *dev, uint32_t rgb_color,
-                           uint8_t brightness) {
-  uint8_t regs[3][2];
+static int prv_write_color(const struct pbl_led_aw2016 *dev, const uint8_t (*regs)[2]) {
+  for (unsigned int i = 0; i < AW2016_CHANNELS; ++i) {
+    const uint8_t *cfg = regs[i];
+    const uint8_t *pwm = regs[i + AW2016_CHANNELS];
+    const uint8_t previous = dev->state->current[i];
 
-  prv_color_regs(regs, rgb_color, brightness);
-
-  return prv_write_registers(dev, regs, PBL_ARRAY_SIZE(regs));
+    // Lower the current before raising duty, and set duty before raising
+    // current. Neither intermediate setting can flash brighter than both ends.
+    int ret = 0;
+    if (cfg[1] < previous) {
+      ret = prv_write_register(dev, cfg[0], cfg[1]);
+    }
+    if (ret == 0) {
+      ret = prv_write_register(dev, pwm[0], pwm[1]);
+    }
+    if (ret == 0 && cfg[1] > previous) {
+      ret = prv_write_register(dev, cfg[0], cfg[1]);
+    }
+    if (ret != 0) {
+      return ret;
+    }
+    dev->state->current[i] = cfg[1];
+  }
+  return 0;
 }
 
 // Tells a chip that lost its configuration apart from a fault downstream of it
@@ -143,15 +165,6 @@ static void prv_verify_registers(const struct pbl_led_aw2016 *dev, const uint8_t
       PBL_LOG_WRN("0x%02x reads 0x%02x, wrote 0x%02x", regs[i][0], val, regs[i][1]);
     }
   }
-}
-
-static void prv_verify(const struct pbl_led_aw2016 *dev, uint32_t rgb_color, uint8_t brightness) {
-  uint8_t regs[3][2];
-
-  prv_color_regs(regs, rgb_color, brightness);
-
-  prv_verify_registers(dev, s_config, PBL_ARRAY_SIZE(s_config));
-  prv_verify_registers(dev, regs, PBL_ARRAY_SIZE(regs));
 }
 
 int pbl_led_aw2016_init(const struct pbl_device *d) {
@@ -186,21 +199,22 @@ static int prv_set(const struct pbl_led *led, uint8_t brightness, uint32_t rgb_c
     return ret;
   }
 
-  if (dev->state->enabled) {
-    return prv_write_color(dev, rgb_color, brightness);
+  const bool waking = !dev->state->enabled;
+  if (waking) {
+    ret = prv_enable(dev);
+    if (ret != 0) {
+      return ret;
+    }
   }
 
-  ret = prv_enable(dev);
-  if (ret != 0) {
-    return ret;
+  uint8_t regs[AW2016_CHANNELS * 2U][2];
+  prv_color_regs(regs, rgb_color, brightness);
+  ret = prv_write_color(dev, regs);
+  dev->state->enabled = ret == 0;
+  if (waking && ret == 0) {
+    prv_verify_registers(dev, s_config, PBL_ARRAY_SIZE(s_config));
+    prv_verify_registers(dev, regs, PBL_ARRAY_SIZE(regs));
   }
-  dev->state->enabled = true;
-
-  ret = prv_write_color(dev, rgb_color, brightness);
-  if (ret == 0) {
-    prv_verify(dev, rgb_color, brightness);
-  }
-
   return ret;
 }
 
