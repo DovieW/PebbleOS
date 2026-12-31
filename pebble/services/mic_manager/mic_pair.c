@@ -47,15 +47,15 @@ static Levels prv_measure(const int16_t *lane) {
   return levels;
 }
 
-static bool prv_candidate(Levels current, Levels other, bool allow_quiet) {
+static MicPairReason prv_candidate(Levels current, Levels other, bool allow_quiet) {
   if (other.clipped > 2 || other.mid < 4 * MIC_PAIR_FRAMES || other.level < 2 * MIC_PAIR_FRAMES) {
-    return false;
+    return PairReasonNoAdvantage;
   }
   if (current.clipped > 4 && other.mid > 12 * MIC_PAIR_FRAMES) {
-    return true;
+    return PairReasonClipping;
   }
   if (other.high * 5 > other.mid * 2 || other.mid * 2 < other.level) {
-    return false;
+    return PairReasonNoAdvantage;
   }
   // A partially covered port can leave too little contrast for the usual
   // test. In quiet passages, allow a smaller change in spectral balance
@@ -65,14 +65,17 @@ static bool prv_candidate(Levels current, Levels other, bool allow_quiet) {
       other.level > 2 * MIC_PAIR_FRAMES && other.mid > 4 * MIC_PAIR_FRAMES &&
       other.mid > 3 * current.mid &&
       10ULL * current.level * other.mid > 11ULL * other.level * current.mid) {
-    return true;
+    return PairReasonQuiet;
   }
   const bool muffled = current.mid < 12 * MIC_PAIR_FRAMES && other.level > 2 * current.level &&
                        other.mid > 4 * current.mid && other.level < 4096 * MIC_PAIR_FRAMES &&
                        5ULL * current.level * other.mid > 6ULL * other.level * current.mid;
   const bool rumble = current.level > 4 * other.level && current.level > 5 * current.mid &&
                       4 * other.mid >= current.mid;
-  return muffled || rumble;
+  if (muffled) {
+    return PairReasonMuffled;
+  }
+  return rumble ? PairReasonRumble : PairReasonNoAdvantage;
 }
 
 // A competing voice or rustle can be much louder on the other side.
@@ -143,23 +146,23 @@ static bool prv_contact(MicPair *state, const int16_t *stereo, Levels current, L
   return false;
 }
 
-static bool prv_switch(MicPair *state, const int16_t *stereo) {
+static MicPairReason prv_decision(MicPair *state, const int16_t *stereo) {
   const Levels current = prv_measure(stereo + state->channel);
   const Levels other = prv_measure(stereo + (1 - state->channel));
   if (state->bypass) {
     // Do not bounce back between short gaps in the same scrape.
     if (!current.level || (current.clipped > 4 && !other.clipped)) {
-      return true;
+      return current.level ? PairReasonClipping : PairReasonLost;
     }
     if (prv_rough(other, current)) {
       state->clear = 0;
     } else if (++state->clear >= 18) { // 360 ms without interference.
-      return true;
+      return PairReasonClear;
     }
-    return false;
+    return PairReasonBypass;
   }
   if (prv_contact(state, stereo, current, other)) {
-    return true;
+    return PairReasonContact;
   }
   if (!state->channel) {
     // Do not follow a competing voice through a short dip in its level.
@@ -178,7 +181,7 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
     }
     if (state->flat == 5 && other.level >= 2 * MIC_PAIR_FRAMES && other.clipped <= 2 &&
         other.mid >= 4 * MIC_PAIR_FRAMES && 5 * other.high <= 2 * other.mid) {
-      return true;
+      return PairReasonFlat;
     }
     // Keep a clear primary input through brief pauses and consonants.
     if (current.mid > 10 * MIC_PAIR_FRAMES && 3 * current.mid > other.mid &&
@@ -188,22 +191,22 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
     }
     if (state->protect) {
       --state->protect;
-      return false;
+      return PairReasonProtect;
     }
   } else {
     if (!current.level || (current.clipped > 4 && !other.clipped)) {
-      return true;
+      return current.level ? PairReasonClipping : PairReasonLost;
     }
     if (prv_rough(other, current)) {
       state->recovery = 0;
-      return false;
+      return PairReasonRoughSpare;
     }
     // Return to the normal input promptly once it recovers.
     if (other.mid > 9 * MIC_PAIR_FRAMES && 2 * other.mid > current.mid &&
         2 * other.mid > other.level) {
       state->recovery += 2;
       if (state->recovery >= 3) {
-        return true;
+        return PairReasonRecovered;
       }
     } else if (state->recovery) {
       --state->recovery;
@@ -211,26 +214,34 @@ static bool prv_switch(MicPair *state, const int16_t *stereo) {
   }
 
   const bool allow_quiet = !state->channel && !state->quiet_delay;
-  if (!prv_rough(other, current) && prv_candidate(current, other, allow_quiet) &&
-      prv_related(stereo)) {
+  MicPairReason reason = PairReasonRoughSpare;
+  if (!prv_rough(other, current)) {
+    reason = prv_candidate(current, other, allow_quiet);
+    if (reason >= PairReasonContact && !prv_related(stereo)) {
+      reason = PairReasonUnrelated;
+    }
+  }
+  if (reason >= PairReasonContact) {
     if (!state->window) {
       state->matches = 0;
     }
-    // Three matches, spaced at most 320 ms apart. Leave clipping sooner.
     if (++state->matches >= 3 || (current.clipped > 4 && !other.clipped)) {
-      return true;
+      return current.clipped > 4 && !other.clipped ? PairReasonClipping : reason;
     }
     state->window = 16;
-  } else if (state->window) {
+    return PairReasonPending;
+  }
+  if (state->window) {
     --state->window;
   }
-  return false;
+  return state->contact ? PairReasonPending : reason;
 }
 
 void mic_pair_select(MicPair *state, const int16_t *stereo, int16_t *mono) {
   const unsigned before = state->channel;
   unsigned i = 0;
-  if (prv_switch(state, stereo)) {
+  const MicPairReason reason = prv_decision(state, stereo);
+  if (reason >= PairReasonContact) {
     *state =
         (MicPair){.channel = 1U - before, .bypass = state->contact >= CONTACT_FRAMES && !before};
     for (; i < FADE_SAMPLES; ++i) {
@@ -239,6 +250,7 @@ void mic_pair_select(MicPair *state, const int16_t *stereo, int16_t *mono) {
       mono[i] = (old * (int32_t)(FADE_SAMPLES - i) + next * (int32_t)i) / (int32_t)FADE_SAMPLES;
     }
   }
+  state->reason = reason;
   for (; i < MIC_PAIR_FRAMES; ++i) {
     mono[i] = stereo[2 * i + state->channel];
   }

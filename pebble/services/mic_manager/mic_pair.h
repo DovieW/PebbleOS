@@ -7,9 +7,29 @@
 
 #define MIC_PAIR_FRAMES 320U
 
+//! Stable selector tags. Values 1..6 hold, 7..15 change input.
+typedef enum {
+  PairReasonNoAdvantage = 1,
+  PairReasonProtect,
+  PairReasonRoughSpare,
+  PairReasonUnrelated,
+  PairReasonPending,
+  PairReasonBypass,
+  PairReasonContact,
+  PairReasonFlat,
+  PairReasonClipping,
+  PairReasonQuiet,
+  PairReasonMuffled,
+  PairReasonRumble,
+  PairReasonRecovered,
+  PairReasonClear,
+  PairReasonLost,
+} MicPairReason;
+
 //! Zero-initialize for each capture. Channel zero is the mono driver's normal input.
 typedef struct {
   uint8_t channel;
+  uint8_t reason;
   uint8_t protect;
   uint8_t window;
   uint8_t matches;

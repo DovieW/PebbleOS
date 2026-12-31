@@ -127,7 +127,7 @@ static void prv_dispatch(void *data) {
       mic_pair_select(&s_src.pair, s_src.input, s_src.buffer);
       if (s_src.paired) {
         memcpy(s_src.buffer, s_src.input, frame_bytes);
-        s_src.buffer[2 * PERIOD_FRAMES] = s_src.pair.channel;
+        s_src.buffer[2 * PERIOD_FRAMES] = (s_src.pair.reason << 1) | s_src.pair.channel;
         s_src.handler(s_src.buffer, MIC_MANAGER_PAIR_WORDS, s_src.context);
         pbl_task_wdt_feed_self();
         continue;

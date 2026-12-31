@@ -52,6 +52,32 @@ The final word is the selected input index (0 or 1). For a switch, blend
 the previous input into the new one over samples 0 through 79 with new
 weight i/80. Neither index implies a physical side.
 
+For an explanation per frame, use context `(void *)(uintptr_t)0x50414953U`
+on mods9 or later. Only the final word changes. Bit zero is the selected
+lane. Shift right by one for the selector's decisive branch below.
+These are signal tests, not a diagnosis of the physical noise source.
+A frame is 20 ms of delivered audio. Time switches at the start of the
+fade. A lost frame can hide a transition. Ordinary paired callers keep
+the original 0 or 1 output.
+
+| Tag | Decision |
+| --- | --- |
+| 1 | Stay, no qualifying advantage |
+| 2 | Stay, protect a recently clear primary |
+| 3 | Stay, rough spare |
+| 4 | Stay, insufficient cross-channel correlation |
+| 5 | Stay, collecting evidence |
+| 6 | Stay, waiting for interference to clear |
+| 7 | Switch, sustained one-sided interference |
+| 8 | Switch, flat primary |
+| 9 | Switch, clipping |
+| 10 | Switch, stronger quiet speech band |
+| 11 | Switch, muffled input |
+| 12 | Switch, rumble |
+| 13 | Switch, primary recovered |
+| 14 | Switch, interference cleared |
+| 15 | Switch, signal lost |
+
 Older firmware can accept the context and return ordinary 320-word
 periods. Never treat these as paired. If paired startup fails due to
 memory or unavailable hardware, a caller can make a new mono request

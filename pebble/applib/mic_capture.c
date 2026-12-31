@@ -14,6 +14,12 @@
 // On stock firmware the same request continues to produce ordinary mono.
 #define PAIR_CONTEXT ((void *)(uintptr_t)0x50414952U)
 
+#define DIAGNOSTIC_CONTEXT ((void *)(uintptr_t)0x50414953U)
+
+static bool prv_paired(void *context) {
+  return context == PAIR_CONTEXT || context == DIAGNOSTIC_CONTEXT;
+}
+
 static MicCaptureState *prv_state(void) {
   return pebble_task_get_current() == PebbleTask_App ? app_state_get_mic_capture_state() : nullptr;
 }
@@ -31,9 +37,13 @@ static void prv_event(PebbleEvent *event, void *context) {
     return;
   }
   if (event->mic_capture.type == MicCaptureEventData) {
-    const size_t count = state->context == PAIR_CONTEXT
+    const size_t count = prv_paired(state->context)
                              ? sys_mic_capture_read_pair(state->session, state->frame)
                              : sys_mic_capture_read(state->session, state->frame);
+    if (count == MIC_MANAGER_PAIR_WORDS && state->context == PAIR_CONTEXT) {
+      // Legacy subscribers expect exactly zero or one in the final word.
+      state->frame[count - 1] &= 1;
+    }
     if (count) {
       state->handlers.data(state->frame, count, state->context);
     }
@@ -68,7 +78,7 @@ MicCaptureStartResult mic_capture_start(MicCaptureHandlers handlers, void *conte
   state->context = context;
   // Subscribe before starting hardware so the first frame cannot be lost.
   event_service_client_subscribe(&state->event_info);
-  const int32_t result = sys_mic_capture_start(context == PAIR_CONTEXT);
+  const int32_t result = sys_mic_capture_start(prv_paired(context));
   if (result <= 0) {
     prv_teardown(state);
     return (MicCaptureStartResult)-result;

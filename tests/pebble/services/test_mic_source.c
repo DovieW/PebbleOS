@@ -278,5 +278,5 @@ void test_mic_source__paired_period_contains_both_lanes_and_selector(void) {
     cl_assert_equal_i(77, s_buffer[2 * i]);
     cl_assert_equal_i(-77, s_buffer[2 * i + 1]);
   }
-  cl_assert_equal_i(0, s_last[0]);
+  cl_assert_equal_i(2, s_last[0]); // No advantage, first input.
 }

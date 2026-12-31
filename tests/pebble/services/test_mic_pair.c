@@ -157,6 +157,7 @@ void test_mic_pair__lost_secondary_returns_to_primary(void) {
   for (unsigned i = 0; i < MIC_PAIR_FRAMES; ++i)
     s_stereo[2 * i + 1] = INT16_MIN;
   mic_pair_select(&state, s_stereo, s_out);
+  cl_assert_equal_i(PairReasonLost, state.reason);
   prv_assert_lane(0, 80);
   mic_pair_select(&state, s_stereo, s_out);
   prv_assert_lane(0, 0);
@@ -175,9 +176,11 @@ void test_mic_pair__quiet_muffled_input_needs_three_matches(void) {
   prv_quiet_voice();
   for (int i = 0; i < 2; ++i) {
     mic_pair_select(&state, s_stereo, s_out);
+    cl_assert_equal_i(PairReasonPending, state.reason);
     prv_assert_lane(0, 0);
   }
   mic_pair_select(&state, s_stereo, s_out);
+  cl_assert_equal_i(PairReasonQuiet, state.reason);
   prv_assert_lane(1, 80);
 }
 
@@ -226,21 +229,26 @@ void test_mic_pair__scrape_after_shared_speech_fades_and_recovers(void) {
   prv_contact_frame(true, false);
   for (unsigned i = 0; i < 3; i++) {
     mic_pair_select(&state, s_stereo, s_out);
+    cl_assert_equal_i(PairReasonProtect, state.reason);
     prv_assert_lane(0, 0);
   }
   mic_pair_select(&state, s_stereo, s_out);
+  cl_assert_equal_i(PairReasonContact, state.reason);
   cl_assert_equal_i(s_stereo[0], s_out[0]);
   prv_assert_lane(1, 80);
   for (unsigned i = 0; i < 100; i++) {
     mic_pair_select(&state, s_stereo, s_out);
+    cl_assert_equal_i(PairReasonBypass, state.reason);
     prv_assert_lane(1, 0);
   }
   prv_contact_frame(false, false);
   for (unsigned i = 0; i < 17; i++) {
     mic_pair_select(&state, s_stereo, s_out);
+    cl_assert_equal_i(PairReasonBypass, state.reason);
     cl_assert_equal_i(1, state.channel);
   }
   mic_pair_select(&state, s_stereo, s_out);
+  cl_assert_equal_i(PairReasonClear, state.reason);
   cl_assert_equal_i(0, state.channel);
 }
 
